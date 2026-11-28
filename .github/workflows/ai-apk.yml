@@ -3,7 +3,7 @@ name: Build Avigyani AI APK
 on:
   push:
     branches: [main]
-    paths: ['ai/**', '.github/workflows/ai-apk.yml']
+
   workflow_dispatch:
 
 permissions:
@@ -30,7 +30,7 @@ jobs:
           mkdir capapp && cd capapp
           npm init -y >/dev/null
           npm i @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
-          mkdir www && cp -r ../ai/* www/
+          mkdir www && cp ../*.html ../*.css ../*.js ../*.png ../*.json www/
           npx cap init "Avigyani AI" com.avigyani.aisahaya --web-dir www
           npx cap add android
           npx cap sync android
@@ -39,8 +39,8 @@ jobs:
           cd capapp/android/app/src/main/res
           rm -rf mipmap-anydpi-v26
           for d in mipmap-*; do
-            cp $GITHUB_WORKSPACE/ai/icon-192.png $d/ic_launcher.png
-            cp $GITHUB_WORKSPACE/ai/icon-192.png $d/ic_launcher_round.png
+            cp $GITHUB_WORKSPACE/icon-192.png $d/ic_launcher.png
+            cp $GITHUB_WORKSPACE/icon-192.png $d/ic_launcher_round.png
             rm -f $d/ic_launcher_foreground.png
           done
       - name: Build APK
