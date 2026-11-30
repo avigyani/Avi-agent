@@ -43,7 +43,7 @@ jobs:
           tag_name: projector-remote
           name: Projector Remote app
           body: |
-            ಪ್ರೊಜೆಕ್ಟರ್ ರಿಮೋಟ್ / Projector Remote — Android APK (Bluetooth HID remote + experimental IR power).
+            ಪ್ರೊಜೆಕ್ಟರ್ ರಿಮೋಟ್ / Projector Remote — Android APK: WiFi remote (ADB over network), Bluetooth HID remote (stays connected in background, auto-reconnects), and experimental IR power.
             Download projector-remote.apk and install. Built from ${{ github.sha }}.
           files: projector-remote.apk
           make_latest: false

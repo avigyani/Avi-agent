@@ -5,15 +5,19 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.hardware.ConsumerIrManager
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -67,9 +71,28 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 
 class MainActivity : ComponentActivity() {
+    private var bound = false
+    private val conn = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            bound = true
+        }
+        override fun onServiceDisconnected(name: ComponentName?) {
+            bound = false
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AdbManager.init(this)
+        // Back on the main screen sends the app to background instead of destroying it,
+        // so the Bluetooth remote (and WiFi session) stay alive.
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                moveTaskToBack(true)
+            }
+        })
+        // Auto-reconnect to the last projector when the app is opened.
+        if (hasBtPermissions(this) && HidService.lastAddress(this) != null) HidService.start(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -77,6 +100,19 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        // No BIND_AUTO_CREATE: attach to the service while it runs; it is started explicitly.
+        try { bindService(Intent(this, HidService::class.java), conn, 0) } catch (_: Exception) {}
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // Only drop our binding; the foreground service keeps the HID registration + connection.
+        try { unbindService(conn) } catch (_: Exception) {}
+        bound = false
     }
 }
 
@@ -86,6 +122,10 @@ fun btPermissions(): Array<String> =
         Manifest.permission.BLUETOOTH_SCAN,
         Manifest.permission.BLUETOOTH_ADVERTISE
     ) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+
+fun requestedPermissions(): Array<String> =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) btPermissions() + Manifest.permission.POST_NOTIFICATIONS
+    else btPermissions()
 
 fun hasBtPermissions(ctx: Context) = btPermissions().all {
     ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
@@ -153,13 +193,13 @@ fun BluetoothTab() {
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
-        granted = res.values.all { it }
-        if (granted) HidManager.init(ctx)
+        granted = hasBtPermissions(ctx)
+        if (granted) HidService.start(ctx)
         else Toast.makeText(ctx, "ಬ್ಲೂಟೂತ್ ಅನುಮತಿ ಬೇಕು / Bluetooth permission needed", Toast.LENGTH_LONG).show()
     }
 
     LaunchedEffect(Unit) {
-        if (hasBtPermissions(ctx)) HidManager.init(ctx) else permLauncher.launch(btPermissions())
+        if (hasBtPermissions(ctx)) HidService.start(ctx) else permLauncher.launch(requestedPermissions())
     }
 
     DisposableEffect(Unit) {
@@ -206,7 +246,7 @@ fun BluetoothTab() {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Button(modifier = Modifier.weight(1f), onClick = pair@{
                 if (!hasBtPermissions(ctx)) {
-                    permLauncher.launch(btPermissions()); return@pair
+                    permLauncher.launch(requestedPermissions()); return@pair
                 }
                 val a = HidManager.adapter(ctx)
                 if (a == null) {
@@ -216,7 +256,7 @@ fun BluetoothTab() {
                     ctx.startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     return@pair
                 }
-                HidManager.init(ctx)
+                HidService.start(ctx)
                 discoverable.launch(
                     Intent(BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
                         .putExtra(BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, 300)
@@ -235,13 +275,13 @@ fun BluetoothTab() {
                 Column(Modifier.padding(12.dp)) {
                     Text(
                         "ಪ್ರೊಜೆಕ್ಟರ್ ಆಯ್ಕೆಮಾಡಿ. ಆಗದಿದ್ದರೆ ಪ್ರೊಜೆಕ್ಟರ್‌ನ Settings → Bluetooth ನಲ್ಲಿ ಈ ಫೋನ್ ಹುಡುಕಿ ಜೋಡಿಸಿ.\n" +
-                            "Tap your projector. If it fails, open the projector's Settings → Bluetooth, find this phone and pair from there (keep this app open).",
+                            "Tap your projector. If it fails, open the projector's Settings → Bluetooth, find this phone and pair from there (the app can stay in background).",
                         fontSize = 12.sp
                     )
                     Spacer(Modifier.height(8.dp))
                     if (devices.isEmpty()) Text("ಹುಡುಕುತ್ತಿದೆ… / Searching…", fontSize = 13.sp)
                     devices.forEach { fd ->
-                        TextButton(onClick = { HidManager.connect(fd.device); showDevices = false }) {
+                        TextButton(onClick = { HidService.connect(ctx, fd.device); showDevices = false }) {
                             Text((if (fd.bonded) "🔗 " else "📡 ") + fd.name + "  (" + fd.device.address + ")")
                         }
                     }

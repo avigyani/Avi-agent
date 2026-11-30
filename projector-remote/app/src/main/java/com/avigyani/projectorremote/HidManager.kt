@@ -14,7 +14,8 @@ import androidx.compose.runtime.mutableStateOf
 
 /**
  * Turns the phone into a Bluetooth HID keyboard + consumer-control (media keys) device.
- * Kept as a process-wide singleton so the connection survives screen rotation / recomposition.
+ * Process-wide singleton; its lifecycle (register / connect / unregister) is owned by [HidService],
+ * a foreground service, so the HID registration survives the Activity going to background.
  */
 @SuppressLint("MissingPermission")
 object HidManager {
@@ -86,11 +87,28 @@ object HidManager {
     val registered = mutableStateOf(false)
     val connectedName = mutableStateOf<String?>(null)
 
+    /** Set by HidService: told about connection changes (for notification / auto-reconnect). */
+    interface Listener {
+        fun onStatusChanged()
+        fun onConnected(device: BluetoothDevice)
+        fun onDisconnected(device: BluetoothDevice, userInitiated: Boolean)
+    }
+
+    var listener: Listener? = null
+
     private var hid: BluetoothHidDevice? = null
     private var host: BluetoothDevice? = null
     private var pending: BluetoothDevice? = null
     private var appContext: Context? = null
+    private var proxyRequested = false
+    /** Addresses we disconnected on purpose (user tap or switching device) — don't auto-reconnect. */
+    private val intentionalDisconnects = mutableSetOf<String>()
     private val main = Handler(Looper.getMainLooper())
+
+    private fun setStatus(s: String) {
+        status.value = s
+        listener?.onStatusChanged()
+    }
 
     fun adapter(ctx: Context): BluetoothAdapter? =
         ctx.getSystemService(BluetoothManager::class.java)?.adapter
@@ -99,14 +117,17 @@ object HidManager {
         override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
             this@HidManager.registered.value = registered
             if (registered) {
-                status.value = "ಸಿದ್ಧ — ಪ್ರೊಜೆಕ್ಟರ್ ಆಯ್ಕೆಮಾಡಿ / Ready — pick projector"
+                setStatus("ಸಿದ್ಧ — ಪ್ರೊಜೆಕ್ಟರ್ ಆಯ್ಕೆಮಾಡಿ / Ready — pick projector")
                 val target = pending ?: pluggedDevice
                 if (target != null) {
                     pending = null
+                    setStatus("ಸಂಪರ್ಕಿಸುತ್ತಿದೆ… / Connecting to ${target.name ?: target.address}")
                     hid?.connect(target)
                 }
             } else {
-                status.value = "HID ನೋಂದಣಿ ಇಲ್ಲ / HID not registered"
+                host = null
+                connectedName.value = null
+                setStatus("HID ನೋಂದಣಿ ಇಲ್ಲ / HID not registered")
             }
         }
 
@@ -114,17 +135,21 @@ object HidManager {
             when (state) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     host = device
+                    intentionalDisconnects.remove(device.address)
                     connectedName.value = device.name ?: device.address
-                    status.value = "ಸಂಪರ್ಕಿತ / Connected: ${connectedName.value}"
+                    setStatus("ಸಂಪರ್ಕಿತ / Connected: ${connectedName.value}")
+                    listener?.onConnected(device)
                 }
                 BluetoothProfile.STATE_CONNECTING ->
-                    status.value = "ಸಂಪರ್ಕಿಸುತ್ತಿದೆ… / Connecting to ${device.name ?: device.address}"
+                    setStatus("ಸಂಪರ್ಕಿಸುತ್ತಿದೆ… / Connecting to ${device.name ?: device.address}")
                 BluetoothProfile.STATE_DISCONNECTED -> {
                     if (host == null || host?.address == device.address) {
                         host = null
                         connectedName.value = null
-                        status.value = "ಸಂಪರ್ಕ ಕಡಿತ / Disconnected"
+                        setStatus("ಸಂಪರ್ಕ ಕಡಿತ / Disconnected")
                     }
+                    val user = intentionalDisconnects.remove(device.address)
+                    listener?.onDisconnected(device, user)
                 }
             }
         }
@@ -139,34 +164,44 @@ object HidManager {
         }
     }
 
+    /** Called by HidService only: get the HID profile proxy and register the HID app. */
     fun init(ctx: Context) {
         appContext = ctx.applicationContext
         if (hid != null) {
             if (!registered.value) register()
             return
         }
+        if (proxyRequested) return
         val a = adapter(ctx)
         if (a == null) {
-            status.value = "ಬ್ಲೂಟೂತ್ ಇಲ್ಲ / No Bluetooth"
+            setStatus("ಬ್ಲೂಟೂತ್ ಇಲ್ಲ / No Bluetooth")
             return
         }
         if (!a.isEnabled) {
-            status.value = "ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡಿ / Turn Bluetooth on"
+            setStatus("ಬ್ಲೂಟೂತ್ ಆನ್ ಮಾಡಿ / Turn Bluetooth on")
+            return
         }
+        proxyRequested = true
         val ok = a.getProfileProxy(ctx.applicationContext, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                proxyRequested = false
                 hid = proxy as BluetoothHidDevice
                 register()
             }
 
             override fun onServiceDisconnected(profile: Int) {
+                proxyRequested = false
                 hid = null
+                host = null
                 registered.value = false
                 connectedName.value = null
-                status.value = "HID ಸೇವೆ ನಿಂತಿದೆ / HID service stopped"
+                setStatus("HID ಸೇವೆ ನಿಂತಿದೆ / HID service stopped")
             }
         }, BluetoothProfile.HID_DEVICE)
-        if (!ok) status.value = "HID ಬೆಂಬಲ ಇಲ್ಲ / HID device profile not supported"
+        if (!ok) {
+            proxyRequested = false
+            setStatus("HID ಬೆಂಬಲ ಇಲ್ಲ / HID device profile not supported")
+        }
     }
 
     private fun register() {
@@ -179,8 +214,29 @@ object HidManager {
             BluetoothHidDevice.SUBCLASS1_COMBO,
             DESCRIPTOR
         )
-        val ok = h.registerApp(sdp, null, null, ctx.mainExecutor, callback)
-        if (!ok) status.value = "HID ನೋಂದಣಿ ವಿಫಲ / HID register failed"
+        val ok = try {
+            h.registerApp(sdp, null, null, ctx.mainExecutor, callback)
+        } catch (e: Exception) {
+            false
+        }
+        // false can also mean "already registered" — keep the state we have.
+        if (!ok && !registered.value) setStatus("HID ನೋಂದಣಿ ವಿಫಲ / HID register failed")
+    }
+
+    /** Called by HidService only (service is shutting down). */
+    fun shutdown() {
+        val h = hid
+        host?.let { intentionalDisconnects.add(it.address); try { h?.disconnect(it) } catch (_: Exception) {} }
+        try { h?.unregisterApp() } catch (_: Exception) {}
+        val a = appContext?.let { adapter(it) }
+        if (h != null) try { a?.closeProfileProxy(BluetoothProfile.HID_DEVICE, h) } catch (_: Exception) {}
+        hid = null
+        host = null
+        pending = null
+        proxyRequested = false
+        registered.value = false
+        connectedName.value = null
+        setStatus("ಸಂಪರ್ಕ ಕಡಿತ / Disconnected")
     }
 
     fun connect(device: BluetoothDevice) {
@@ -188,19 +244,24 @@ object HidManager {
         if (h == null || !registered.value) {
             pending = device
             appContext?.let { init(it) }
-            status.value = "ಕಾಯುತ್ತಿದೆ… / Waiting for HID service…"
+            setStatus("ಕಾಯುತ್ತಿದೆ… / Waiting for HID service…")
             return
         }
-        host?.let { if (it.address != device.address) h.disconnect(it) }
+        if (host?.address == device.address) return
+        host?.let { intentionalDisconnects.add(it.address); h.disconnect(it) }
         if (device.bondState == BluetoothDevice.BOND_NONE) device.createBond()
-        status.value = "ಸಂಪರ್ಕಿಸುತ್ತಿದೆ… / Connecting to ${device.name ?: device.address}"
+        setStatus("ಸಂಪರ್ಕಿಸುತ್ತಿದೆ… / Connecting to ${device.name ?: device.address}")
         if (!h.connect(device)) {
-            status.value = "ಸಂಪರ್ಕ ವಿಫಲ — ಪ್ರೊಜೆಕ್ಟರ್‌ನ Bluetooth ಸೆಟ್ಟಿಂಗ್‌ನಿಂದ ಜೋಡಿಸಿ / Connect failed — pair from projector's Bluetooth settings"
+            setStatus("ಸಂಪರ್ಕ ವಿಫಲ — ಪ್ರೊಜೆಕ್ಟರ್‌ನ Bluetooth ಸೆಟ್ಟಿಂಗ್‌ನಿಂದ ಜೋಡಿಸಿ / Connect failed — pair from projector's Bluetooth settings")
         }
     }
 
+    /** User-initiated disconnect: no auto-reconnect afterwards. */
     fun disconnect() {
-        host?.let { hid?.disconnect(it) }
+        host?.let {
+            intentionalDisconnects.add(it.address)
+            hid?.disconnect(it)
+        }
     }
 
     fun isConnected() = host != null
@@ -208,7 +269,7 @@ object HidManager {
     private fun send(id: Int, data: ByteArray): Boolean {
         val h = hid ?: return false
         val d = host ?: run {
-            status.value = "ಮೊದಲು ಸಂಪರ್ಕಿಸಿ / Connect first"
+            setStatus("ಮೊದಲು ಸಂಪರ್ಕಿಸಿ / Connect first")
             return false
         }
         return h.sendReport(d, id, data)
