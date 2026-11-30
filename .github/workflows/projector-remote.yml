@@ -1,0 +1,51 @@
+name: Build Projector Remote APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'projector-remote/**'
+      - '.github/workflows/projector-remote.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: projector-remote
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: projector-remote
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+      - name: Build APK
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk $GITHUB_WORKSPACE/projector-remote.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: projector-remote-apk
+          path: projector-remote.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: projector-remote
+          name: Projector Remote app
+          body: |
+            ಪ್ರೊಜೆಕ್ಟರ್ ರಿಮೋಟ್ / Projector Remote — Android APK (Bluetooth HID remote + experimental IR power).
+            Download projector-remote.apk and install. Built from ${{ github.sha }}.
+          files: projector-remote.apk
+          make_latest: false
+          overwrite_files: true
