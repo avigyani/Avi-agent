@@ -69,6 +69,7 @@ import androidx.core.content.IntentCompat
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AdbManager.init(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(modifier = Modifier.fillMaxSize()) {
@@ -100,12 +101,14 @@ fun App() {
             modifier = Modifier.padding(16.dp, 12.dp)
         )
         TabRow(selectedTabIndex = tab) {
-            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Bluetooth") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("IR (ಪ್ರಯೋಗ)") })
+            Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("ವೈಫೈ ರಿಮೋಟ್\nWiFi", textAlign = TextAlign.Center) })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("IR (ಪ್ರಯೋಗ)", textAlign = TextAlign.Center) })
+            Tab(selected = tab == 2, onClick = { tab = 2 }, text = { Text("ಬ್ಲೂಟೂತ್\nBluetooth", textAlign = TextAlign.Center) })
         }
         when (tab) {
-            0 -> BluetoothTab()
-            else -> IrTab()
+            0 -> WifiTab()
+            1 -> IrTab()
+            else -> BluetoothTab()
         }
     }
 }
@@ -188,6 +191,11 @@ fun BluetoothTab() {
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        Text(
+            "⚠️ ಪ್ರೊಜೆಕ್ಟರ್ Bluetooth ಕೀಬೋರ್ಡ್ ಬೆಂಬಲಿಸಿದರೆ ಮಾತ್ರ ಇದು ಕೆಲಸ ಮಾಡುತ್ತದೆ. ಇಲ್ಲದಿದ್ದರೆ \"ವೈಫೈ ರಿಮೋಟ್\" ಬಳಸಿ.\n" +
+                "Works only if the projector supports a Bluetooth keyboard. Otherwise use the WiFi tab.",
+            fontSize = 12.sp, color = Color(0xFFFFCC80)
+        )
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(12.dp)) {
                 Text(status, fontSize = 14.sp)
